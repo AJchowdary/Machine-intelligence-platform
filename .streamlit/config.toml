@@ -1,0 +1,25 @@
+# Streamlit configuration.
+#
+# Committed deliberately so a deployed instance looks identical to the local
+# one. Nothing secret belongs here -- API keys go in Streamlit Cloud's secrets
+# manager, never in a tracked file.
+
+[server]
+# Uploads are the whole point of the app. The default 200MB is generous, but
+# a large sensor export will exceed it, and the failure reads as a browser
+# problem rather than a limit.
+maxUploadSize = 400
+enableXsrfProtection = true
+
+[browser]
+gatherUsageStats = false
+
+[theme]
+base = "light"
+primaryColor = "#d62728"
+
+[client]
+# Show errors in the browser. On a demo this is a deliberate trade: a visible
+# traceback is embarrassing, but an unexplained blank page is worse -- and it
+# means anyone looking at the deployed app can tell me exactly what broke.
+showErrorDetails = true

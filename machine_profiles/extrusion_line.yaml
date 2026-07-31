@@ -1,0 +1,374 @@
+# =============================================================================
+# MACHINE PROFILE — Blown Film Extrusion Line
+# =============================================================================
+# This file is the ONLY asset-specific knowledge in the system. Everything else
+# -- ingestion, quality checks, modelling, anomaly detection, fault analytics,
+# cost logic, the agents and the UI -- is generic and driven by what it reads
+# here.
+#
+# To onboard a different asset class (converting line, printing press, paper
+# machine), copy this file, remap the tags, and the pipeline runs unchanged.
+#
+# That property is the answer to a 100+ facility estate assembled through
+# acquisition: a new asset class is a config file, not a rewrite.
+# =============================================================================
+
+profile:
+  id: extrusion_line
+  name: Blown Film Extrusion Line
+  version: 1.0
+  description: >
+    Polyethylene blown film extrusion. Resin is melted by a screw inside a
+    heated barrel, forced through an annular die, inflated into a bubble,
+    cooled by an air ring, then collapsed and wound. Continuous process --
+    a fault stops the line rather than degrading output.
+
+# -----------------------------------------------------------------------------
+# SOURCE DATA
+# -----------------------------------------------------------------------------
+source:
+  dataset: AI4I 2020 Predictive Maintenance Dataset (UCI)
+  url: https://archive.ics.uci.edu/dataset/601/ai4i+2020+predictive+maintenance+dataset
+  license: CC BY 4.0
+  rows_expected: 10000
+  failures_expected: 339
+  disclosure: >
+    Sensor values and failure labels are real. The extrusion framing, plant
+    hierarchy, fault codes and SAP mapping are an analytical translation built
+    so the workflow matches operational reality.
+
+# -----------------------------------------------------------------------------
+# TAG MAPPING -- source column  ->  semantic name
+# In production this is where PLC tag addresses would be mapped.
+# -----------------------------------------------------------------------------
+tags:
+  - source: "Air temperature [K]"
+    name: cooling_air_k
+    label: Cooling Air Temp
+    unit: K
+    plc_tag_example: "EXT.L03.AIRRING.TEMP_PV"
+    valid_range: [285.0, 315.0]
+
+  - source: "Process temperature [K]"
+    name: melt_temp_k
+    label: Melt Temperature
+    unit: K
+    plc_tag_example: "EXT.L03.BARREL.MELT_TEMP_PV"
+    valid_range: [295.0, 325.0]
+
+  - source: "Rotational speed [rpm]"
+    name: screw_rpm
+    label: Screw Speed
+    unit: rpm
+    plc_tag_example: "EXT.L03.SCREW.SPEED_PV"
+    valid_range: [1000, 3000]
+
+  - source: "Torque [Nm]"
+    name: motor_torque_nm
+    label: Motor Torque
+    unit: Nm
+    plc_tag_example: "EXT.L03.DRIVE.TORQUE_PV"
+    valid_range: [0.0, 90.0]
+    # The single most-watched health signal on a film line.
+    primary_health_signal: true
+
+  - source: "Tool wear [min]"
+    name: tool_wear_min
+    label: Screw/Die Wear
+    unit: min
+    plc_tag_example: "EXT.L03.SCREW.RUNTIME_SINCE_SVC"
+    valid_range: [0, 260]
+
+  - source: "Type"
+    name: product_grade
+    label: Product Grade
+    unit: null
+    categorical: true
+    values: [L, M, H]
+    value_labels:
+      L: Low-grade liner film
+      M: Medium-grade film
+      H: High-grade barrier film
+
+# -----------------------------------------------------------------------------
+# DERIVED FEATURES -- process physics, computed at ingest
+# -----------------------------------------------------------------------------
+derived_features:
+  - name: melt_delta_k
+    label: Melt/Air Differential
+    unit: K
+    expr: "melt_temp_k - cooling_air_k"
+    meaning: >
+      Cooling headroom at the air ring. A collapsing differential means the
+      bubble is not being cooled fast enough to stabilise.
+
+  - name: specific_energy_w
+    label: Process Power
+    unit: W
+    expr: "motor_torque_nm * screw_rpm * 0.10471975511965977"
+    meaning: >
+      Mechanical power into the melt (torque x angular velocity). Outside the
+      design envelope the process either stalls or overloads the drive.
+
+  - name: strain_min_nm
+    label: Cumulative Strain
+    unit: min*Nm
+    expr: "tool_wear_min * motor_torque_nm"
+    meaning: >
+      Wear under load. High torque on a worn screw is what actually breaks
+      things -- neither variable alone tells the story.
+
+  - name: tool_life_remaining_min
+    label: Tool Life Remaining
+    unit: min
+    expr: "220 - tool_wear_min"
+    meaning: >
+      Distance to the midpoint of the 200-240 min service window. Negative
+      means the tool is past its expected replacement point.
+
+# -----------------------------------------------------------------------------
+# FAILURE TAXONOMY
+# Each mode maps to a component, an operator-visible fault code, a recommended
+# action, and the SAP PM codes needed to raise a notification.
+# -----------------------------------------------------------------------------
+failure_modes:
+  - id: HDF
+    source_column: HDF
+    name: Heat Dissipation Failure
+    extrusion_name: Cooling loss / bubble instability
+    component: Air ring / chiller circuit
+    fault_code: AIR-RING-LOW-FLOW
+    severity: high
+    physical_rule: "melt_delta_k < 8.6 AND screw_rpm < 1380"
+    action: Inspect air ring for blockage; verify chiller flow and setpoint
+    typical_repair_hours: 3
+    sap:
+      damage_code: BLOCKAGE
+      cause_code: CONTAMINATION
+      notification_type: M2
+      planner_group: EXT
+
+  - id: PWF
+    source_column: PWF
+    name: Power Failure
+    extrusion_name: Drive overload
+    component: Extruder motor / VFD
+    fault_code: DRIVE-OVERLOAD
+    severity: critical
+    physical_rule: "specific_energy_w < 3500 OR specific_energy_w > 9000"
+    action: Check drive fault log and motor current; verify screw is not bound
+    typical_repair_hours: 6
+    sap:
+      damage_code: OVERLOAD
+      cause_code: PROCESS-DEVIATION
+      notification_type: M2
+      planner_group: EXT
+
+  - id: OSF
+    source_column: OSF
+    name: Overstrain Failure
+    extrusion_name: Screw wear under load
+    component: Screw / barrel
+    fault_code: SCREW-TORQUE-HIGH
+    severity: high
+    physical_rule: "strain_min_nm > grade_strain_limit"
+    action: Inspect screw flight wear and barrel clearance; reduce line speed until serviced
+    typical_repair_hours: 8
+    sap:
+      damage_code: WEAR
+      cause_code: MECHANICAL-STRESS
+      notification_type: M2
+      planner_group: EXT
+
+  - id: TWF
+    source_column: TWF
+    name: Tool Wear Failure
+    extrusion_name: Service interval reached
+    component: Screw / die
+    fault_code: TOOL-LIFE-EXCEEDED
+    severity: medium
+    physical_rule: "tool_wear_min between 200 and 240"
+    action: Schedule screw/die change at next planned changeover
+    typical_repair_hours: 4
+    sap:
+      damage_code: WEAR
+      cause_code: NORMAL-SERVICE-LIFE
+      notification_type: M1
+      planner_group: EXT
+
+  - id: RNF
+    source_column: RNF
+    name: Random Failure
+    extrusion_name: Unclassified stop
+    component: Unknown
+    fault_code: UNCLASSIFIED-STOP
+    severity: low
+    physical_rule: "random, 0.1% per observation"
+    action: Review operator log and drive event history
+    typical_repair_hours: 2
+    sap:
+      damage_code: UNKNOWN
+      cause_code: UNKNOWN
+      notification_type: M1
+      planner_group: EXT
+
+# Nominal tool life (min) -- the midpoint of the 200-240 min service window.
+# Referenced by the derived feature above AND by the agents; must not be
+# duplicated in code.
+tool_life_nominal_min: 220
+
+# Grade-dependent overstrain limits (min*Nm)
+grade_strain_limit:
+  L: 11000
+  M: 12000
+  H: 13000
+
+# -----------------------------------------------------------------------------
+# NUISANCE ALARMS
+# Low-value codes that fire constantly and mean nothing. Deliberately included:
+# industry data shows plants receive ~2,000 alerts/week with only ~3% actionable.
+# Without this layer, Pareto and chatter analysis have nothing to find.
+# -----------------------------------------------------------------------------
+nuisance_alarms:
+  - code: WINDER-TENSION-DEV
+    label: Winder tension deviation
+    severity: low
+    rate_per_1000_obs: 304
+    duration_min: [0.2, 2.0]
+  - code: GAUGE-VAR-WARN
+    label: Gauge variation warning
+    severity: low
+    rate_per_1000_obs: 248
+    duration_min: [0.1, 1.5]
+  - code: NIP-PRESSURE-LOW
+    label: Nip roll pressure low
+    severity: low
+    rate_per_1000_obs: 192
+    duration_min: [0.2, 3.0]
+  - code: HOPPER-LEVEL-LOW
+    label: Resin hopper level low
+    severity: low
+    rate_per_1000_obs: 152
+    duration_min: [0.5, 4.0]
+  - code: AIR-PRESS-FLUCT
+    label: Air pressure fluctuation
+    severity: low
+    rate_per_1000_obs: 128
+    duration_min: [0.1, 1.0]
+  - code: TEMP-ZONE3-DEV
+    label: Barrel zone 3 temp deviation
+    severity: medium
+    rate_per_1000_obs: 96
+    duration_min: [0.5, 6.0]
+  - code: TAKEOFF-SPEED-DEV
+    label: Take-off speed deviation
+    severity: low
+    rate_per_1000_obs: 88
+    duration_min: [0.2, 2.5]
+  - code: EDGE-TRIM-JAM
+    label: Edge trim jam
+    severity: medium
+    rate_per_1000_obs: 56
+    duration_min: [1.0, 12.0]
+  - code: OP-ACK-REQUIRED
+    label: Operator acknowledgement required
+    severity: low
+    rate_per_1000_obs: 48
+    duration_min: [0.1, 0.5]
+  - code: LUBE-CYCLE-DUE
+    label: Lubrication cycle due
+    severity: low
+    rate_per_1000_obs: 32
+    duration_min: [0.5, 2.0]
+
+# -----------------------------------------------------------------------------
+# PRECURSOR RELATIONSHIPS
+#
+# Some alarm codes genuinely lead a failure. A chiller circuit losing pressure
+# trips a zone temperature deviation hours before the bubble destabilises; a
+# drive drawing erratic current flags air pressure fluctuation before it
+# overloads. These are the relationships worth mining, because they turn data
+# the plant ALREADY collects into advance warning -- no new sensors, no capex.
+#
+# Most codes have no such relationship, and the analysis must be able to tell
+# the difference. The lead-time miner tests every code against the base rate
+# and reports only those with statistically real lift.
+# -----------------------------------------------------------------------------
+precursors:
+  - code: CHILLER-PRESS-LOW
+    label: Chiller circuit pressure low
+    precedes: HDF
+    probability: 0.74        # share of HDF stops preceded by this code
+    lead_min: [45, 240]
+    background_rate_per_1000_obs: 6
+
+  - code: DRIVE-CURRENT-IRREG
+    label: Drive current irregularity
+    precedes: PWF
+    probability: 0.68
+    lead_min: [60, 300]
+    background_rate_per_1000_obs: 7
+
+  - code: SCREW-VIB-HIGH
+    label: Screw vibration elevated
+    precedes: OSF
+    probability: 0.61
+    lead_min: [90, 360]
+    background_rate_per_1000_obs: 5
+
+# -----------------------------------------------------------------------------
+# ASSET HIERARCHY -- SAP functional locations over the ISA-95 model
+#   NVLX  >  NVLX-PLT01  >  NVLX-PLT01-EXT  >  NVLX-PLT01-EXT-L03
+# -----------------------------------------------------------------------------
+hierarchy:
+  enterprise: NVLX
+  area_code: EXT
+  area_name: Extrusion
+  plants:
+    - id: PLT01
+      name: Plant 01
+      lines: 4
+    - id: PLT02
+      name: Plant 02
+      lines: 4
+    - id: PLT03
+      name: Plant 03
+      lines: 4
+
+# -----------------------------------------------------------------------------
+# COST MODEL -- illustrative defaults, editable in the UI.
+# Break-even risk = planned_service / unplanned_failure = 500/12000 ~= 4.2%.
+# This arithmetic is what justifies tuning the model for recall over precision.
+# -----------------------------------------------------------------------------
+cost_model:
+  planned_service_usd: 500
+  unplanned_failure_usd: 12000
+  downtime_rate_usd_per_hour: 3000
+  mean_repair_hours: 4
+  # Planned work is scheduled into an existing changeover or planned stop, so
+  # only a fraction of the repair window is incremental lost production. This
+  # asymmetry between planned and unplanned downtime IS the business case for
+  # predictive maintenance -- without it the arithmetic never favours acting.
+  planned_downtime_factor: 0.15
+  currency: USD
+  note: Illustrative defaults. Replace with site-specific figures.
+
+# -----------------------------------------------------------------------------
+# RISK TIERS
+# -----------------------------------------------------------------------------
+risk_tiers:
+  - id: critical
+    min_probability: 0.60
+    label: Critical
+    color: "#d62728"
+    urgency_hours: 8
+  - id: warning
+    min_probability: 0.25
+    label: Warning
+    color: "#ff7f0e"
+    urgency_hours: 72
+  - id: healthy
+    min_probability: 0.0
+    label: Healthy
+    color: "#2ca02c"
+    urgency_hours: null

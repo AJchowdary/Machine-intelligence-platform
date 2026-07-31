@@ -1,0 +1,45 @@
+# --- SECRETS -- never commit these -----------------------------------------
+# .env holds local API keys. secrets.toml is Streamlit's local equivalent and
+# is the file people most often publish by accident: it is created for you by
+# the Streamlit tooling, so it appears without you deciding to make it.
+#
+# On a deployed app, keys go in Streamlit Cloud's secrets manager, which stores
+# them outside the repository entirely. Nothing here should ever contain one.
+.env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+*.pem
+*.key
+
+# --- environment ------------------------------------------------------------
+.venv/
+venv/
+__pycache__/
+*.pyc
+*.pyo
+
+# --- generated at runtime ---------------------------------------------------
+# Databases are rebuilt from source data on first run, so committing them adds
+# weight and goes stale. Everything here regenerates.
+data/plant.db
+data/feedback.db
+data/*.db
+data/_uploaded.csv
+/tmp/
+models/
+
+# --- tooling ----------------------------------------------------------------
+.DS_Store
+.agents/
+.claude/
+.ipynb_checkpoints/
+.pytest_cache/
+
+# --- presentation deliverables ---------------------------------------------
+# The repo has to be public for Streamlit's free tier. These are pitch
+# materials aimed at a named company, and they are not needed to run the app —
+# so they stay local. Delete these three lines if you want them published.
+*.pptx
+Novolex_Architecture_Document.pdf
+Novolex_Architecture_Document.html

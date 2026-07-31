@@ -1,0 +1,25 @@
+# Machine Intelligence Platform -- dependencies
+#
+# streamlit is pinned to >=1.60 because the app uses width='stretch'
+# (use_container_width was deprecated at the end of 2025).
+
+streamlit>=1.60
+pandas>=2.0
+numpy>=1.24
+scipy>=1.10
+plotly>=5.18
+scikit-learn>=1.3
+xgboost>=2.0          # preferred; falls back to sklearn HistGradientBoosting
+shap>=0.44            # explainability; falls back to feature importance
+joblib>=1.3
+PyYAML>=6.0
+
+# --- LLM clients -----------------------------------------------------------
+# Only ONE of these is needed, and only if you want the language-model layer:
+#   * naming the machine type and column meanings when profiling an upload
+#   * natural-language answers in the copilot
+#
+# Without a key the app still runs end to end. Every number is identical --
+# you lose the interpretation and the prose, not the analysis.
+openai>=1.40
+anthropic>=0.40
